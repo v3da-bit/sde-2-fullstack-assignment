@@ -71,3 +71,11 @@
 - **Why it's a bug (when does it manifest?):** Slowed down sequence pausing significantly when hundreds of jobs were in the queue.
 - **Fix:** Passed `sequenceId` in the BullMQ job payload, allowing fast, database-free, in-memory filtering of jobs.
 - **How I verified:** Verified instant cancellation of large batches.
+
+### 10. Missing Backend API Endpoints for Prospect Management
+- **File / line:** `backend/src/sequences/routes.ts:107-171`
+- **Severity:** High
+- **What's wrong:** The backend lacked HTTP handlers for adding, updating, or deleting prospects (`POST /sequences/:id/prospects`, `PATCH /sequences/:id/prospects/:prospectId`, `DELETE /sequences/:id/prospects/:prospectId`).
+- **Why it's a bug (when does it manifest?):** Attempting to add, update status, or delete prospects from a sequence's detail page failed with a 404 error in the frontend.
+- **Fix:** Implemented the missing endpoints in `routes.ts` complete with Zod verification schemas and ownership checks (`getSequenceForUser`) to prevent unauthorized access.
+- **How I verified:** Verified that prospect management functions successfully and compiles cleanly.

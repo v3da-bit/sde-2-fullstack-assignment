@@ -104,6 +104,71 @@ router.post('/:id/resume', async (req: AuthedRequest, res) => {
   res.json({ ok: true, ...result });
 });
 
+const prospectSchema = z.object({
+  email: z.string().email(),
+  name: z.string().optional(),
+});
+
+const updateProspectSchema = z.object({
+  status: z.enum(['active', 'unsubscribed', 'bounced']),
+});
+
+router.post('/:id/prospects', async (req: AuthedRequest, res) => {
+  const seq = await getSequenceForUser(Number(req.params.id), req.userId!);
+  if (!seq) return res.status(404).json({ error: 'not_found' });
+
+  const parsed = prospectSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_input' });
+  const { email, name } = parsed.data;
+
+  const [result] = await pool.execute<ResultSetHeader>(
+    'INSERT INTO prospects (sequence_id, email, name, status) VALUES (?, ?, ?, ?)',
+    [seq.id, email, name ?? null, 'active'],
+  );
+  res.status(201).json({ id: result.insertId });
+});
+
+router.patch('/:id/prospects/:prospectId', async (req: AuthedRequest, res) => {
+  const seq = await getSequenceForUser(Number(req.params.id), req.userId!);
+  if (!seq) return res.status(404).json({ error: 'not_found' });
+
+  const prospectId = Number(req.params.prospectId);
+  const parsed = updateProspectSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_input' });
+  const { status } = parsed.data;
+
+  const [prospects] = await pool.execute<RowDataPacket[]>(
+    'SELECT id FROM prospects WHERE id = ? AND sequence_id = ? LIMIT 1',
+    [prospectId, seq.id],
+  );
+  if (prospects.length === 0) return res.status(404).json({ error: 'not_found' });
+
+  await pool.execute(
+    'UPDATE prospects SET status = ? WHERE id = ?',
+    [status, prospectId],
+  );
+  res.json({ ok: true });
+});
+
+router.delete('/:id/prospects/:prospectId', async (req: AuthedRequest, res) => {
+  const seq = await getSequenceForUser(Number(req.params.id), req.userId!);
+  if (!seq) return res.status(404).json({ error: 'not_found' });
+
+  const prospectId = Number(req.params.prospectId);
+
+  const [prospects] = await pool.execute<RowDataPacket[]>(
+    'SELECT id FROM prospects WHERE id = ? AND sequence_id = ? LIMIT 1',
+    [prospectId, seq.id],
+  );
+  if (prospects.length === 0) return res.status(404).json({ error: 'not_found' });
+
+  await pool.execute(
+    'DELETE FROM prospects WHERE id = ?',
+    [prospectId],
+  );
+  res.json({ ok: true });
+});
+
 // Used by the sequence-detail panel to refresh a single email's status.
 const scheduledEmailRouter = Router();
 scheduledEmailRouter.use(requireAuth);
