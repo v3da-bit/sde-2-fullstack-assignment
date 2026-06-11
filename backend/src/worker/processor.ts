@@ -51,6 +51,10 @@ export async function processSendJob(job: Job<SendJob>): Promise<void> {
   if (row.status !== 'pending') {
     return;
   }
+  if (row.sequence_status === 'paused') {
+    console.log(`[worker] sequence ${row.sequence_id} is paused; skipping execution for scheduled_email ${row.id} (status remains pending)`);
+    return;
+  }
   if (row.prospect_status !== 'active') {
     await pool.execute(
       "UPDATE scheduled_emails SET status='skipped' WHERE id=?",
@@ -70,21 +74,32 @@ export async function processSendJob(job: Job<SendJob>): Promise<void> {
 
   const check = await checkAndIncrement(row.mailbox_id);
   if (!check.allowed) {
+    const now = new Date();
+    let newScheduledAt: Date;
+    if (check.reason === 'hourly') {
+      newScheduledAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours() + 1, 0, 0, 0));
+    } else {
+      newScheduledAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0));
+    }
+
     await pool.execute(
-      "UPDATE scheduled_emails SET status='pending' WHERE id = ?",
-      [row.id],
+      "UPDATE scheduled_emails SET status='pending', scheduled_at=? WHERE id = ?",
+      [newScheduledAt, row.id],
     );
     await pool.execute(
       'INSERT INTO send_logs (scheduled_email_id, mailbox_id, status, message) VALUES (?, ?, ?, ?)',
-      [row.id, row.mailbox_id, 'rate_limited', `limit hit: ${check.reason}`],
+      [row.id, row.mailbox_id, 'rate_limited', `limit hit: ${check.reason}, rescheduled for ${newScheduledAt.toISOString()}`],
     );
-    throw new Error(`rate_limited:${check.reason}`);
-  }
 
-  await pool.execute(
-    'INSERT INTO send_logs (scheduled_email_id, mailbox_id, status, message) VALUES (?, ?, ?, ?)',
-    [row.id, row.mailbox_id, 'sent', 'Email dispatched'],
-  );
+    // Re-enqueue a delayed job in BullMQ
+    const delay = Math.max(0, newScheduledAt.getTime() - Date.now());
+    await (job as any).queue.add(
+      'send',
+      { scheduledEmailId: row.id, sequenceId: row.sequence_id },
+      { delay, jobId: `se-${row.id}-resched-${Date.now()}` }
+    );
+    return;
+  }
 
   try {
     await send({
@@ -96,6 +111,10 @@ export async function processSendJob(job: Job<SendJob>): Promise<void> {
     await pool.execute(
       "UPDATE scheduled_emails SET status='sent', sent_at=NOW() WHERE id = ?",
       [row.id],
+    );
+    await pool.execute(
+      'INSERT INTO send_logs (scheduled_email_id, mailbox_id, status, message) VALUES (?, ?, ?, ?)',
+      [row.id, row.mailbox_id, 'sent', 'Email dispatched'],
     );
   } catch (err) {
     const message = (err as Error).message;

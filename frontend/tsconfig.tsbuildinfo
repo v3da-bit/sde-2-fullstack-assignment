@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/pages/Login.tsx","./src/pages/MailboxQuota.tsx","./src/pages/Register.tsx","./src/pages/SequenceDetail.tsx","./src/pages/Sequences.tsx"],"version":"5.9.3"}

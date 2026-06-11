@@ -50,21 +50,49 @@ export async function checkAndIncrement(mailboxId: number): Promise<CheckResult>
   const dKey = dayKey(mailboxId);
   const hKey = hourKey(mailboxId);
 
-  const dailyRaw = await redis.get(dKey);
-  const hourlyRaw = await redis.get(hKey);
-  const dailyCount = parseInt(dailyRaw ?? '0', 10);
-  const hourlyCount = parseInt(hourlyRaw ?? '0', 10);
+  const rateLimitScript = `
+    local dailyKey = KEYS[1]
+    local hourlyKey = KEYS[2]
+    local dailyLimit = tonumber(ARGV[1])
+    local hourlyLimit = tonumber(ARGV[2])
 
-  if (dailyCount > mailbox.daily_limit) return { allowed: false, reason: 'daily' };
-  if (hourlyCount > mailbox.hourly_limit) return { allowed: false, reason: 'hourly' };
+    local dailyCount = tonumber(redis.call('get', dailyKey) or '0')
+    local hourlyCount = tonumber(redis.call('get', hourlyKey) or '0')
 
-  const newDaily = await redis.incr(dKey);
-  if (newDaily === 1) await redis.expire(dKey, 86400);
+    if dailyCount >= dailyLimit then
+      return 'daily'
+    end
+    if hourlyCount >= hourlyLimit then
+      return 'hourly'
+    end
 
-  const newHourly = await redis.incr(hKey);
-  if (newHourly === 1) await redis.expire(hKey, 3600);
+    local newDaily = redis.call('incr', dailyKey)
+    if newDaily == 1 then
+      redis.call('expire', dailyKey, 86400)
+    end
 
-  return { allowed: true };
+    local newHourly = redis.call('incr', hourlyKey)
+    if newHourly == 1 then
+      redis.call('expire', hourlyKey, 3600)
+    end
+
+    return 'allowed'
+  `;
+
+  const result = await redis.eval(
+    rateLimitScript,
+    2,
+    dKey,
+    hKey,
+    mailbox.daily_limit,
+    mailbox.hourly_limit
+  ) as string;
+
+  if (result === 'allowed') {
+    return { allowed: true };
+  } else {
+    return { allowed: false, reason: result as LimitReason };
+  }
 }
 
 export interface QuotaSnapshot {
@@ -81,23 +109,14 @@ export async function readQuota(mailboxId: number): Promise<QuotaSnapshot | null
   const dKey = dayKey(mailboxId);
   const hKey = hourKey(mailboxId);
 
-  let dailyRaw = await redis.get(dKey);
-  if (dailyRaw === null) {
-    // Initialize the counter so subsequent reads are stable.
-    await redis.set(dKey, 0);
-    dailyRaw = '0';
-  }
-  let hourlyRaw = await redis.get(hKey);
-  if (hourlyRaw === null) {
-    await redis.set(hKey, 0);
-    hourlyRaw = '0';
-  }
+  const dailyRaw = await redis.get(dKey);
+  const hourlyRaw = await redis.get(hKey);
 
   return {
     mailboxId,
     email: mailbox.email,
-    daily: { used: parseInt(dailyRaw, 10), limit: mailbox.daily_limit },
-    hourly: { used: parseInt(hourlyRaw, 10), limit: mailbox.hourly_limit },
+    daily: { used: parseInt(dailyRaw ?? '0', 10), limit: mailbox.daily_limit },
+    hourly: { used: parseInt(hourlyRaw ?? '0', 10), limit: mailbox.hourly_limit },
   };
 }
 
